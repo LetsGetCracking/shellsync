@@ -324,6 +324,26 @@
             <button type="button" id="s-pass-clear" class="hidden" title="Remove saved password">Clear saved</button>
           </div>
         </label>
+        <!-- v0.19.34: Per-session sudo password + auto-fill toggle. Store the
+             password encrypted (same DPAPI mechanism as the SSH password).
+             When Auto-fill is on, ShellSync watches the terminal for the exact
+             sudo prompt strings ("[sudo] password for X:" or
+             "[sudo: authenticate] Password:") and sends this password + Enter.
+             Opt-in per session so you don't accidentally leak the password
+             into a server whose shell prints the word "password" for
+             another reason. -->
+        <label>Sudo password <span style="color:var(--text-3);font-weight:400;font-size:11px;">(optional — stored encrypted)</span>
+          <div class="password-field">
+            <input id="s-sudo-pass" type="password" placeholder="leave blank if you set up passwordless sudo" />
+            <button type="button" id="s-sudo-pass-clear" class="hidden" title="Remove saved sudo password">Clear saved</button>
+          </div>
+        </label>
+        <div class="agent-box">
+          <label class="checkbox-row">
+            <input type="checkbox" id="s-sudo-autofill" />
+            <span><strong>Auto-fill sudo password</strong> when ShellSync sees a sudo prompt in this session's terminal (requires a saved sudo password above)</span>
+          </label>
+        </div>
         <!-- v0.19.26: Private key picker.
              - Dropdown lists managed keys (from ShellSync's SSH Key manager)
              - "External file..." lets the user pick any key file on disk
@@ -720,6 +740,10 @@
       <div class="keys-toolbar">
         <button id="keys-generate-btn" class="btn-primary"><span data-icon="plus"></span> Generate ed25519</button>
         <button id="keys-import-btn"><span data-icon="download"></span> Import existing key...</button>
+        <!-- v0.19.32: Passwordless sudo wizard — the natural partner of key deploy.
+             After deploying a key, run this to stop needing sudo passwords on the
+             target server. One-time setup, then that server is passwordless forever. -->
+        <button id="keys-nopasswd-btn" title="Set up passwordless sudo on a server"><span data-icon="unlock"></span> Set up passwordless sudo...</button>
         <button id="keys-refresh-btn" title="Refresh list"><span data-icon="refresh"></span></button>
       </div>
 
@@ -774,6 +798,34 @@
       <div class="dialog-actions">
         <button id="keys-deploy-cancel-btn"><span data-icon="x"></span> Cancel</button>
         <button id="keys-deploy-ok-btn" class="btn-primary"><span data-icon="upload"></span> Deploy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========== v0.19.32: PASSWORDLESS SUDO SETUP WIZARD ===========
+       Deploys a /etc/sudoers.d/<username> drop-in on the chosen SSH session
+       so the user never has to type a sudo password on that server again.
+       Requires the user's current sudo password ONCE to perform the install;
+       after that it's done forever (per machine). -->
+  <div id="nopasswd-dialog" class="dialog hidden">
+    <div class="dialog-inner card" style="max-width: 540px;">
+      <h3>Set up passwordless sudo</h3>
+      <p class="dialog-desc" style="margin: 4px 0 12px;">
+        Installs <code>/etc/sudoers.d/&lt;username&gt;</code> on the target server with a one-line rule that lets your user run <code>sudo</code> without typing a password. This is a one-time setup per server. Pair it with SSH key auth (Deploy a key above) and you'll never type a password for that server again — not for SSH, not for sudo.
+      </p>
+      <label>Target session
+        <select id="nopasswd-target"></select>
+      </label>
+      <label>Current sudo password for that server
+        <input id="nopasswd-pass" type="password" placeholder="••••••••" />
+      </label>
+      <p class="field-help">
+        Used once to install the sudoers rule, then discarded. If the user isn't already in sudoers on this server, ask an admin to add you first — this wizard can't bootstrap sudo access from nothing.
+      </p>
+      <div id="nopasswd-status" class="dialog-status hidden"></div>
+      <div class="dialog-actions">
+        <button id="nopasswd-cancel-btn"><span data-icon="x"></span> Cancel</button>
+        <button id="nopasswd-ok-btn" class="btn-primary"><span data-icon="unlock"></span> Set up passwordless sudo</button>
       </div>
     </div>
   </div>

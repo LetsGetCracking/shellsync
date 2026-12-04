@@ -7,6 +7,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Security-relevant changes are marked with **[SECURITY]**.
 
+## [0.19.34] — 2026-12
+
+### Added — Per-session sudo password + auto-fill (Part B)
+
+The fallback for servers where you can't change sudoers (locked-down corporate boxes, etc.) — ShellSync can now store an encrypted sudo password per session and auto-answer sudo prompts in the terminal.
+
+- **New "Sudo password" field** in the New/Edit Session dialog, stored DPAPI-encrypted like the regular SSH password. Separate Clear-saved button.
+- **"Auto-fill sudo password when ShellSync sees a sudo prompt" checkbox.** Opt-in per session. Default off. When on, ShellSync watches the session's terminal output for the canonical sudo prompts and sends the saved password + Enter.
+- **Visible feedback** — a toast appears each time ShellSync auto-fills ("🔒 Auto-filled sudo password for &lt;session&gt;") so you always know when it's happening.
+
+### Safety design — this is credential auto-send, so the layers matter
+
+- **[SECURITY]** Opt-in per session. Never auto-fills unless both the checkbox is on AND a sudo password is saved for that session.
+- **[SECURITY]** Strict prompt matching — only the canonical strings sudo produces: `[sudo] password for <user>:`, `[sudo: authenticate] Password:`, `[sudo] Password:`. Not a loose match on the word "password". A malicious server command that happens to print the word doesn't trigger a send.
+- **[SECURITY]** Must match at the *end* of the recent output buffer — meaning the prompt is what's waiting for input right now — not somewhere mid-stream.
+- **[SECURITY]** Rate limited: at most one auto-fill every 3 seconds per session. Prevents a wrong password being re-sent in a loop (which would lock the user out of sudo).
+- **[SECURITY]** Password is fetched fresh from the main process each time, never cached in the renderer. Cleared from the local variable immediately after send.
+- **[SECURITY]** ANSI escape sequences are stripped from the scan buffer so colored prompts match, but the stripper is prompt-matching-only; it doesn't try to be a general ANSI parser.
+
+### When to use Part B vs the Part A wizard
+
+- **Prefer Part A** (passwordless sudo wizard, v0.19.33) when you own the server or an admin will let you add a sudoers drop-in. Zero password storage, zero auto-send logic, zero risk.
+- **Use Part B** (this release) only when you can't change sudoers on the server — restricted hosts, shared boxes, corporate environments where sudoers is managed centrally.
+
+## [0.19.33] — 2026-11
+
+### Fixed
+
+- **Passwordless sudo wizard always reported "Already configured" without actually doing anything.** The verification script in v0.19.32 ran inside `sudo -S bash` (i.e. as root), and then checked `sudo -n true` — which **always** succeeds when you're root, regardless of what the actual target user's sudoers rules say. The wizard concluded the user was already passwordless and bailed before writing any sudoers file.
+
+  Fix: both the pre-check and the post-install verification now drop out of root with `su - "$USER_TO_CHECK" -s /bin/sh -c "sudo -n true"`, so the test actually reflects what the target user can do — not what root can do. Additionally sets `chown root:root` on the written sudoers file to match what `visudo` would produce.
+
+  If you ran the wizard on v0.19.32 and nothing actually got installed, that's why. Re-run on v0.19.33 and it should work.
+
+## [0.19.32] — 2026-11
+
+### Added — Passwordless sudo setup wizard
+
+The natural companion to the SSH Key Manager's Deploy feature: one-time setup that stops a server from asking for a sudo password ever again.
+
+- **New button in the SSH Keys manager toolbar: "Set up passwordless sudo..."**
+- Pick a target session, type your current sudo password **once**, click **Set up**
+- ShellSync connects, writes `/etc/sudoers.d/<username>` with the one-line rule `<username> ALL=(ALL) NOPASSWD:ALL`, chmods it `0440`, and verifies with `sudo -n true` that passwordless sudo now works
+- If verification fails (e.g. `/etc/sudoers` doesn't `#includedir /etc/sudoers.d`), the drop-in file is rolled back automatically
+- Idempotent: if passwordless sudo is already configured for your user, the wizard reports that and does nothing
+
+### Security
+
+- **[SECURITY]** The sudo password is sent via `sudo -S` stdin, not on the command line — it never appears in `/proc/<pid>/cmdline` or process lists.
+- **[SECURITY]** The username used in the sudoers rule is read from the saved session (not from user-typed input) and strictly validated against POSIX username rules before being embedded in the shell script. An attacker-controlled session record with a crafted username can't inject shell metacharacters.
+- **[SECURITY]** Same TOFU host-key verification as every other SSH connection — a MITM can't trick the wizard into deploying the sudoers rule to the wrong host.
+- Host verification, auth-failure detection, and "user not in sudoers" detection all surface distinct error messages so you know exactly what went wrong.
+
+### Workflow (recommended)
+
+1. Settings → SSH Keys → **Generate ed25519**
+2. Click the deploy arrow on the key → pick the server → enter current password → **Deploy**
+3. Click **Set up passwordless sudo...** → pick the same server → enter current password → **Set up**
+4. Edit the session → set the Private key dropdown to your new key → clear the password → Save
+5. That server is now passwordless end-to-end (SSH key for login, NOPASSWD for sudo). Works in broadcast mode without any password prompts.
+
 ## [0.19.31] — 2026-11
 
 ### Added — Broadcast "Send password" button

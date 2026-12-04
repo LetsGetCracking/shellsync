@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('api', {
   getSessionsHealStatus: () => ipcRenderer.invoke('sessions:heal-status'),
   setSessions: (data) => ipcRenderer.invoke('sessions:set', data),
   getSessionPassword: (id) => ipcRenderer.invoke('sessions:get-password', id),
+  // v0.19.34: per-session sudo password (for the terminal auto-fill flow)
+  getSessionSudoPassword: (id) => ipcRenderer.invoke('sessions:get-sudo-password', id),
   migrationStatus: () => ipcRenderer.invoke('migration:status'),
   migrationRun: () => ipcRenderer.invoke('migration:run'),
 
@@ -91,6 +93,8 @@ contextBridge.exposeInMainWorld('api', {
   keysDelete: (name) => ipcRenderer.invoke('keys:delete', { name }),
   keysGetPublic: (name) => ipcRenderer.invoke('keys:getPublic', { name }),
   keysDeploy: (name, targetSessionId, password) => ipcRenderer.invoke('keys:deploy', { name, targetSessionId, password }),
+  // v0.19.32: passwordless sudo setup wizard
+  sudoSetupPasswordless: (targetSessionId, password) => ipcRenderer.invoke('sudo:setupPasswordless', { targetSessionId, password }),
 
   // v0.19.19: auto-updater controls + event subscriptions.
   // Events fire on their own lifecycle: checking → available/not-available

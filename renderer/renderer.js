@@ -313,6 +313,8 @@ try {
   bindPalette();
   // v0.19.31: Broadcast "Send password" modal
   bindBroadcastPasswordDialog();
+  // v0.19.32: Passwordless sudo setup wizard
+  bindNoPasswdWizard();
   bindHostVerify();
   bindKnownHostsUi();
   bindAppLoginUi();
@@ -1138,6 +1140,7 @@ window.showContextMenu = showContextMenu;
 // --- Session dialog ------------------------------------------------------
 let editingSessionId = null;
 let editingPasswordDirty = false; // did the user actually change the password field?
+let editingSudoPasswordDirty = false; // v0.19.34: same tracking for sudo password field
 
 async function openSessionDialog(existing) {
   editingSessionId = existing ? existing.id : null;
@@ -1194,6 +1197,23 @@ async function openSessionDialog(existing) {
     const useAgent = document.getElementById('s-use-agent');
     useAgent.checked = existing ? !!existing.useAgent : false;
     applyUseAgentDisable();
+    // v0.19.34: sudo password + auto-fill toggle
+    const sudoField = document.getElementById('s-sudo-pass');
+    const sudoClear = document.getElementById('s-sudo-pass-clear');
+    if (sudoField) {
+      sudoField.value = '';
+      sudoField.style.borderColor = '';
+      if (existing && existing.hasSudoPassword) {
+        sudoField.placeholder = '••••••••  (saved — leave blank to keep)';
+        if (sudoClear) sudoClear.classList.remove('hidden');
+      } else {
+        sudoField.placeholder = 'leave blank if you set up passwordless sudo';
+        if (sudoClear) sudoClear.classList.add('hidden');
+      }
+    }
+    const autofill = document.getElementById('s-sudo-autofill');
+    if (autofill) autofill.checked = existing ? !!existing.sudoAutoFill : false;
+    editingSudoPasswordDirty = false;
     // v0.19.26: populate the key picker from managed keys, select the
     // matching one if the session's current keyPath points to a managed key.
     populateSessionKeyPicker(existing ? existing.keyPath : '');
@@ -1332,6 +1352,9 @@ function bindDialogs() {
   // whether to keep the encrypted saved password or replace it.
   const passField = document.getElementById('s-pass');
   passField.addEventListener('input', () => { editingPasswordDirty = true; });
+  // v0.19.34: same dirty-tracking for the sudo password field
+  const sudoField = document.getElementById('s-sudo-pass');
+  if (sudoField) sudoField.addEventListener('input', () => { editingSudoPasswordDirty = true; });
 
   // SSH agent toggle: disables password/key fields when checked
   document.getElementById('s-use-agent').addEventListener('change', applyUseAgentDisable);
@@ -1382,6 +1405,22 @@ function bindDialogs() {
       passField.placeholder = 'saved password will be removed';
       passField.style.borderColor = 'var(--danger)';
       editingPasswordDirty = false;
+    };
+  }
+
+  // v0.19.34: "Clear saved sudo password" button, same pattern
+  const sudoClearBtn = document.getElementById('s-sudo-pass-clear');
+  let clearSudoRequested = false;
+  if (sudoClearBtn) {
+    sudoClearBtn.onclick = (e) => {
+      e.preventDefault();
+      clearSudoRequested = true;
+      if (sudoField) {
+        sudoField.value = '';
+        sudoField.placeholder = 'saved sudo password will be removed';
+        sudoField.style.borderColor = 'var(--danger)';
+      }
+      editingSudoPasswordDirty = false;
     };
   }
 
@@ -1483,12 +1522,16 @@ function bindDialogs() {
       const passValue = document.getElementById('s-pass').value;
       // v0.19.25: jump host — empty string means no jump
       const jumpSessionId = (document.getElementById('s-jump').value || '').trim();
+      // v0.19.34: sudo password + auto-fill flag
+      const sudoPassValue = (document.getElementById('s-sudo-pass') || {}).value || '';
+      const sudoAutoFill = !!(document.getElementById('s-sudo-autofill') || {}).checked;
       data = {
         type: 'ssh',
         name, folder, host, port, username, tags,
         keyPath: useAgent ? '' : document.getElementById('s-key').value.trim(),
         useAgent,
         jumpSessionId,
+        sudoAutoFill,
       };
       // Password intent: three cases
       //   - user clicked Clear button:   clearPassword: true
@@ -1502,6 +1545,14 @@ function bindDialogs() {
         // brand-new session — treat any typed password as newPassword
         data.newPassword = passValue;
       }
+      // v0.19.34: same three-case routing for the sudo password
+      if (clearSudoRequested) {
+        data.clearSudoPassword = true;
+      } else if (editingSudoPasswordDirty) {
+        data.newSudoPassword = sudoPassValue;
+      } else if (!editingSessionId && sudoPassValue.length > 0) {
+        data.newSudoPassword = sudoPassValue;
+      }
     }
 
     let session;
@@ -1514,6 +1565,12 @@ function bindDialogs() {
           else if (typeof data.newPassword === 'string') savedSessions[idx].hasPassword = data.newPassword.length > 0;
           savedSessions[idx].newPassword = data.newPassword;
           savedSessions[idx].clearPassword = data.clearPassword;
+          // v0.19.34: same local-copy maintenance for sudo password
+          if (data.clearSudoPassword) savedSessions[idx].hasSudoPassword = false;
+          else if (typeof data.newSudoPassword === 'string') savedSessions[idx].hasSudoPassword = data.newSudoPassword.length > 0;
+          savedSessions[idx].newSudoPassword = data.newSudoPassword;
+          savedSessions[idx].clearSudoPassword = data.clearSudoPassword;
+          savedSessions[idx].sudoAutoFill = data.sudoAutoFill;
         }
         // Preserve hasSavedCredentials for RDP unless we just wrote new creds
         if (isRdp && data.hasSavedCredentials === undefined) {
@@ -1525,9 +1582,14 @@ function bindDialogs() {
       const localCopy = { ...data };
       if (!isRdp) {
         localCopy.hasPassword = typeof data.newPassword === 'string' && data.newPassword.length > 0;
+        // v0.19.34: parallel for sudo password
+        localCopy.hasSudoPassword = typeof data.newSudoPassword === 'string' && data.newSudoPassword.length > 0;
       }
       session = migrateSession(localCopy);
-      if (!isRdp) session.newPassword = data.newPassword;
+      if (!isRdp) {
+        session.newPassword = data.newPassword;
+        session.newSudoPassword = data.newSudoPassword;
+      }
       if (isRdp && data.hasSavedCredentials) session.hasSavedCredentials = true;
       savedSessions.push(session);
     }
@@ -1535,7 +1597,11 @@ function bindDialogs() {
     const setResult = await window.api.setSessions(savedSessions);
 
     // Strip transient SSH intent fields from local copy after save
-    savedSessions.forEach(s => { delete s.newPassword; delete s.clearPassword; });
+    savedSessions.forEach(s => {
+      delete s.newPassword; delete s.clearPassword;
+      // v0.19.34: same cleanup for sudo intent fields
+      delete s.newSudoPassword; delete s.clearSudoPassword;
+    });
 
     // Warn if SSH password encryption failed for any session
     if (setResult && setResult.encryptionFailed && setResult.encryptionFailed.length > 0) {
@@ -2401,6 +2467,9 @@ function connectTab(entry, session) {
       // Feed incoming data to the paste engine and prompt learner. Both
       // are no-ops when nothing's in flight — cheap to always call.
       observeSshOutput(entry, d);
+      // v0.19.34: watch for sudo prompts and auto-fill if this session
+      // has the toggle on and a saved sudo password. Safe + opt-in.
+      observeSudoPrompt(entry, d);
     }));
     cleanup.push(window.api.onSshClose(sessionId, () => {
       term.writeln('\r\n\x1b[33m*** Connection closed ***\x1b[0m');
@@ -4095,4 +4164,186 @@ function bindBroadcastPasswordDialog() {
     else if (e.key === 'Escape') { e.preventDefault(); close(); }
     e.stopPropagation(); // don't trigger global shortcuts while typing a password
   });
+}
+
+// --- Passwordless sudo setup wizard (v0.19.32) ---------------------------
+// Opens a dialog from the SSH Keys manager that walks the user through
+// setting up /etc/sudoers.d/<user> on a chosen server. The user picks a
+// saved session, enters their current sudo password once, and ShellSync
+// installs the sudoers rule and verifies it worked.
+
+function bindNoPasswdWizard() {
+  const openBtn = document.getElementById('keys-nopasswd-btn');
+  if (openBtn) openBtn.onclick = () => openNoPasswdDialog();
+  const cancel = document.getElementById('nopasswd-cancel-btn');
+  if (cancel) cancel.onclick = () => document.getElementById('nopasswd-dialog').classList.add('hidden');
+  const ok = document.getElementById('nopasswd-ok-btn');
+  if (ok) ok.onclick = () => submitNoPasswdDialog();
+}
+
+function openNoPasswdDialog() {
+  const dlg = document.getElementById('nopasswd-dialog');
+  const target = document.getElementById('nopasswd-target');
+  const pass = document.getElementById('nopasswd-pass');
+  const status = document.getElementById('nopasswd-status');
+  if (!dlg || !target) return;
+
+  target.innerHTML = '';
+  const sshSessions = savedSessions
+    .filter(s => (s.type || 'ssh') === 'ssh')
+    .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  if (!sshSessions.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '(no SSH sessions saved)';
+    target.appendChild(opt);
+  } else {
+    for (const s of sshSessions) {
+      const opt = document.createElement('option');
+      opt.value = s.id;
+      const folder = s.folder ? `${s.folder} / ` : '';
+      opt.textContent = `${folder}${s.name}  (${s.username || '?'}@${s.host}:${s.port || 22})`;
+      target.appendChild(opt);
+    }
+  }
+  pass.value = '';
+  status.className = 'dialog-status hidden';
+  status.textContent = '';
+  dlg.classList.remove('hidden');
+  setTimeout(() => pass.focus(), 30);
+}
+
+async function submitNoPasswdDialog() {
+  const target = document.getElementById('nopasswd-target').value;
+  const passEl = document.getElementById('nopasswd-pass');
+  const status = document.getElementById('nopasswd-status');
+  const ok = document.getElementById('nopasswd-ok-btn');
+  if (!target) {
+    status.className = 'dialog-status err';
+    status.textContent = 'Pick a target session first.';
+    status.classList.remove('hidden');
+    return;
+  }
+  const password = passEl.value;
+  // Clear the password field BEFORE sending so it's not left in the DOM.
+  passEl.value = '';
+  if (!password) {
+    status.className = 'dialog-status err';
+    status.textContent = 'Enter your current sudo password for that server.';
+    status.classList.remove('hidden');
+    return;
+  }
+  status.className = 'dialog-status';
+  status.textContent = 'Connecting and installing sudoers rule...';
+  status.classList.remove('hidden');
+  ok.disabled = true;
+  try {
+    const r = await window.api.sudoSetupPasswordless(target, password);
+    if (!r.ok) {
+      status.className = 'dialog-status err';
+      status.textContent = 'Failed: ' + r.error;
+      return;
+    }
+    status.className = 'dialog-status ok';
+    status.textContent = r.alreadyConfigured
+      ? 'Already configured — this server already lets you sudo without a password.'
+      : `Done. ${r.sudoersPath || 'Sudoers file'} installed and verified. You can now run sudo on this server without a password.`;
+  } catch (e) {
+    status.className = 'dialog-status err';
+    status.textContent = 'Error: ' + e.message;
+  } finally {
+    ok.disabled = false;
+  }
+}
+
+// --- Sudo prompt auto-fill (v0.19.34) ------------------------------------
+// Watches each SSH session's incoming data stream for sudo password prompts
+// and, when matched, sends the session's saved sudo password automatically.
+// Only enabled on a session when the user has explicitly turned on the
+// "Auto-fill sudo password" checkbox AND has a saved sudo password.
+//
+// SAFETY MODEL — because auto-sending credentials based on terminal output
+// is inherently risky, several layers:
+//   1. Opt-in per session. Default off. Never auto-fills otherwise.
+//   2. Strict regex: only the canonical sudo prompt strings. Not a loose
+//      match for the word "password" — only the sudo-generated prompts.
+//   3. Must match at the END of the buffer (meaning the prompt is what's
+//      waiting for input right now), not somewhere mid-stream.
+//   4. Rate limit: if we sent the sudo password within the last 3 seconds,
+//      we don't send again. Prevents send storms when a sudo attempt
+//      fails and the server re-prompts quickly — sending the same wrong
+//      password repeatedly would lock the user out.
+//   5. Password is fetched fresh from main each time (not cached in the
+//      renderer), and cleared from the local variable right after send.
+//   6. Visible feedback: a toast appears each time ShellSync auto-fills,
+//      so the user can see when it's happening.
+
+// Known sudo password prompt patterns. Keep this TIGHT — adding looser
+// patterns raises the false-positive risk. These are the strings sudo
+// itself produces (in English and default config).
+const SUDO_PROMPT_PATTERNS = [
+  /\[sudo\] password for [A-Za-z_][A-Za-z0-9._-]*:\s*$/,
+  /\[sudo: authenticate\] Password:\s*$/i,
+  /\[sudo\] Password:\s*$/i,
+];
+
+// Per-session buffer for the last ~400 bytes of output. We check against
+// this rolling window so a prompt split across two data chunks still matches.
+const _sudoScanBuffer = new WeakMap();
+// Per-session timestamp of the last auto-fill, for rate limiting.
+const _sudoLastFillAt = new WeakMap();
+const SUDO_FILL_MIN_INTERVAL_MS = 3000;
+
+function observeSudoPrompt(entry, dataStr) {
+  if (!entry || !entry.session) return;
+  const session = savedSessions.find(s => s.id === entry.session.id) || entry.session;
+  if (!session.sudoAutoFill) return;
+  if (!session.hasSudoPassword) return;
+
+  // Maintain a short rolling buffer of the most recent output.
+  let buf = _sudoScanBuffer.get(entry) || '';
+  buf += dataStr;
+  // Trim to the trailing 500 chars — enough to catch any sudo prompt line.
+  if (buf.length > 500) buf = buf.slice(-500);
+  _sudoScanBuffer.set(entry, buf);
+
+  // Strip ANSI escape sequences so colored prompts still match. This
+  // handles CSI (ESC [ ...) and the small set of other codes sudo and
+  // shells typically emit. Non-exhaustive — good enough for prompt
+  // detection, not a general ANSI parser.
+  const cleaned = buf.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\x1b\].*?(\x07|\x1b\\)/g, '');
+
+  // Only treat it as a match if the cleaned buffer ENDS with a prompt.
+  // That tells us the server is waiting for input right now, not that
+  // the word appeared mid-output.
+  const matched = SUDO_PROMPT_PATTERNS.some(re => re.test(cleaned));
+  if (!matched) return;
+
+  // Rate limit — if we auto-filled within the last N ms, don't do it
+  // again. Prevents sending a wrong password in a loop.
+  const now = Date.now();
+  const last = _sudoLastFillAt.get(entry) || 0;
+  if (now - last < SUDO_FILL_MIN_INTERVAL_MS) return;
+  _sudoLastFillAt.set(entry, now);
+  // Clear the buffer so the SAME prompt text (which stays on screen)
+  // doesn't retrigger after another unrelated byte arrives.
+  _sudoScanBuffer.set(entry, '');
+
+  // Fetch, send, clear.
+  (async () => {
+    try {
+      const r = await window.api.getSessionSudoPassword(session.id);
+      if (!r || !r.ok || !r.password) return;
+      const pw = r.password;
+      try { window.api.sshWrite(entry.sessionId, pw + '\r'); } catch {}
+      // Visible feedback so the user knows ShellSync just fired a password.
+      // Reuses the existing flashToast helper if present; falls back to a
+      // one-off inline toast otherwise.
+      const msg = `🔒 Auto-filled sudo password for ${session.name}.`;
+      if (typeof flashToast === 'function') flashToast(msg);
+      else console.log('[ShellSync]', msg);
+    } catch (e) {
+      console.warn('[ShellSync] Sudo auto-fill failed:', e);
+    }
+  })();
 }

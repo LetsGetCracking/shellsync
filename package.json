@@ -1,6 +1,6 @@
 {
   "name": "shellsync",
-  "version": "0.19.31",
+  "version": "0.19.34",
   "description": "ShellSync — A sleek futuristic SSH client with integrated SFTP transfer",
   "main": "main.js",
   "scripts": {

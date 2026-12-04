@@ -289,6 +289,10 @@ function stripPlaintext(s) {
   delete clone.password;          // never persist plaintext
   delete clone.newPassword;       // renderer intent field, not for disk
   delete clone.clearPassword;     // renderer intent field, not for disk
+  // v0.19.34: same treatment for the per-session sudo password
+  delete clone.sudoPassword;
+  delete clone.newSudoPassword;
+  delete clone.clearSudoPassword;
   delete clone._encryptionFailed; // transient flag from the sessions:set path;
                                   // if we kept it, the user would see the
                                   // "encryption failed" toast on every save
@@ -297,13 +301,17 @@ function stripPlaintext(s) {
   return clone;
 }
 
-// Return a renderer-safe view: NO passwords, just a hasPassword boolean
+// Return a renderer-safe view: NO passwords, just hasPassword / hasSudoPassword booleans
 function rendererView() {
   return sessionStore.sessions.map(s => {
     const view = { ...s };
     delete view.password;
     delete view.passwordEnc;
+    delete view.sudoPassword;
+    delete view.sudoPasswordEnc;
     view.hasPassword = !!s.passwordEnc || !!(sessionStore.version === 1 && s.password);
+    // v0.19.34: companion flag for the sudo password
+    view.hasSudoPassword = !!s.sudoPasswordEnc;
     view.useAgent = !!s.useAgent;
     return view;
   });
@@ -523,6 +531,20 @@ ipcMain.handle('sessions:set', (_e, incoming) => {
       // Neither new nor clear — preserve prior encrypted password
       if (prior && prior.passwordEnc) merged.passwordEnc = prior.passwordEnc;
     }
+    // v0.19.34: parallel three-state routing for the sudo password
+    if (inc.clearSudoPassword) {
+      delete merged.sudoPasswordEnc;
+    } else if (typeof inc.newSudoPassword === 'string') {
+      if (inc.newSudoPassword.length === 0) {
+        delete merged.sudoPasswordEnc;
+      } else if (encAvailable) {
+        merged.sudoPasswordEnc = encryptPassword(inc.newSudoPassword);
+      } else {
+        merged._encryptionFailed = true;
+      }
+    } else {
+      if (prior && prior.sudoPasswordEnc) merged.sudoPasswordEnc = prior.sudoPasswordEnc;
+    }
     return stripPlaintext(merged);
   });
 
@@ -542,6 +564,19 @@ ipcMain.handle('sessions:get-password', (_e, id) => {
   }
   if (!s.passwordEnc) return { ok: true, password: '' };
   const dec = decryptPassword(s.passwordEnc);
+  if (dec == null) return { ok: false, error: 'Decryption failed' };
+  return { ok: true, password: dec };
+});
+
+// v0.19.34: Return the decrypted SUDO password for a specific session id.
+// Called from the renderer when a sudo prompt is detected in the terminal
+// (if auto-fill is enabled for that session) or when the user manually
+// triggers "send saved sudo password".
+ipcMain.handle('sessions:get-sudo-password', (_e, id) => {
+  const s = sessionStore.sessions.find(x => x.id === id);
+  if (!s) return { ok: false, error: 'Not found' };
+  if (!s.sudoPasswordEnc) return { ok: true, password: '' };
+  const dec = decryptPassword(s.sudoPasswordEnc);
   if (dec == null) return { ok: false, error: 'Decryption failed' };
   return { ok: true, password: dec };
 });
@@ -1749,6 +1784,151 @@ ipcMain.handle('keys:deploy', async (event, { name, targetSessionId, password })
             resolve({ ok: false, error: `Unexpected remote response: ${out.trim()}` });
           }
         });
+      });
+    });
+    client.on('error', (err) => resolve({ ok: false, error: err.message }));
+    try { client.connect(cfg); }
+    catch (err) { resolve({ ok: false, error: err.message }); }
+  });
+});
+
+// --- IPC: Passwordless sudo setup wizard (v0.19.32) ---------------------
+// Deploys a one-line sudoers drop-in file on the target server so the user
+// never has to type a sudo password on that server again. Workflow:
+//   1. Connect to target SSH (using session's saved creds or the password
+//      the user just typed in the wizard dialog).
+//   2. Run a single shell script via `sudo -S bash -c '...'`, with the
+//      user's current sudo password fed in on stdin (not on cmdline — so
+//      it doesn't appear in /proc/<pid>/cmdline or process lists).
+//   3. The script writes a sudoers drop-in file at /etc/sudoers.d/<user>
+//      with "<user> ALL=(ALL) NOPASSWD:ALL", chmods it 0440 as sudoers
+//      requires, and verifies with `sudo -n true` that passwordless sudo
+//      now works.
+//   4. Return a status to the renderer: success / already-configured /
+//      auth-failed / verify-failed / network error.
+//
+// SECURITY: The drop-in file applies to ONE specific username (the one in
+// the SSH session), not ALL. Username is strictly validated against
+// POSIX name rules. The sudoers line is NEVER constructed from user-
+// typed input directly; it's built from session.username only.
+ipcMain.handle('sudo:setupPasswordless', async (event, { targetSessionId, password }) => {
+  const target = sessionStore.sessions.find(s => s.id === targetSessionId);
+  if (!target) return { ok: false, error: 'Target session not found.' };
+  if ((target.type || 'ssh') !== 'ssh') return { ok: false, error: 'Target must be an SSH session.' };
+  const username = String(target.username || '').trim();
+  // POSIX portable username: letters, digits, dot, underscore, hyphen,
+  // cannot start with hyphen or dot. 32 chars max is the typical Linux limit.
+  if (!/^[A-Za-z_][A-Za-z0-9._-]{0,31}$/.test(username)) {
+    return { ok: false, error: `Target session has an invalid username ("${username}"). Edit the session and set a valid username first.` };
+  }
+
+  let overrides = {};
+  if (password) overrides.password = password;
+  let cfg;
+  try { cfg = buildHopConfig(target, overrides, target.host, target.port, target.username); }
+  catch (e) { return { ok: false, error: e.message }; }
+
+  // Same TOFU host verification as regular connections.
+  const wc = event.sender;
+  cfg.hostVerifier = async (keyBuffer, cb) => {
+    const info = inspectHostKey(keyBuffer);
+    const existing = findKnownHost(target.host, target.port || 22);
+    if (existing && existing.keyFingerprint === info.fingerprint) { cb(true); return; }
+    const decision = await askUserAboutHostKey(wc, {
+      host: target.host, port: target.port || 22,
+      keyType: info.keyType, fingerprint: info.fingerprint,
+      isMismatch: !!existing,
+      existingFingerprint: existing ? existing.keyFingerprint : null,
+      existingFirstSeen: existing ? existing.firstSeen : null,
+    });
+    if (decision.accept) {
+      if (decision.remember) rememberHost(target.host, target.port || 22, info, 'manual');
+      cb(true);
+    } else { cb(false); }
+  };
+
+  return new Promise((resolve) => {
+    const client = new Client();
+    client.on('ready', () => {
+      // Build the setup script. Username is already validated above.
+      // The script runs as ROOT (via the outer `sudo -S bash`), so any
+      // `sudo` call inside this script would also run as root and would
+      // always succeed regardless of the user's own sudoers state —
+      // which is why v0.19.32 reported "already configured" when it
+      // wasn't. To get a correct verdict for the TARGET USER we have to
+      // drop back out of root using `su - "$USER" -c 'sudo -n true'`.
+      const sudoersLine = `${username} ALL=(ALL) NOPASSWD:ALL`;
+      const sudoersPath = `/etc/sudoers.d/${username}`;
+      const setupScript = [
+        '#!/bin/sh',
+        'set -e',
+        `USER_TO_CHECK='${username}'`,
+        `SUDOERS_FILE='${sudoersPath}'`,
+        `LINE='${sudoersLine}'`,
+        '# Pre-check as the actual user (not as root): already passwordless?',
+        'if su - "$USER_TO_CHECK" -s /bin/sh -c "sudo -n true" >/dev/null 2>&1; then',
+        '  echo "__SHELLSYNC_ALREADY__"',
+        '  exit 0',
+        'fi',
+        '# Write the sudoers drop-in file (we are root, this is allowed)',
+        'echo "$LINE" > "$SUDOERS_FILE"',
+        'chmod 0440 "$SUDOERS_FILE"',
+        'chown root:root "$SUDOERS_FILE"',
+        '# Verify as the target user — not as root — that sudo is now passwordless',
+        'if su - "$USER_TO_CHECK" -s /bin/sh -c "sudo -n true" >/dev/null 2>&1; then',
+        '  echo "__SHELLSYNC_OK__"',
+        'else',
+        '  rm -f "$SUDOERS_FILE"',
+        '  echo "__SHELLSYNC_VERIFY_FAIL__"',
+        '  exit 1',
+        'fi',
+      ].join('\n');
+
+      // Wrap the whole thing in a single `sudo -S bash` so sudo authenticates
+      // once from stdin and bash runs the script in its elevated shell.
+      // Password + newline + the script + EOF are written to sudo's stdin.
+      client.exec("sudo -S -p '' bash", (err, stream) => {
+        if (err) { try { client.end(); } catch {} resolve({ ok: false, error: err.message }); return; }
+        let out = ''; let errOut = '';
+        stream.on('data', (d) => { out += d.toString('utf8'); });
+        stream.stderr.on('data', (d) => { errOut += d.toString('utf8'); });
+        stream.on('close', (code) => {
+          try { client.end(); } catch {}
+          // Detect auth failures by sudo's canonical error string.
+          if (/incorrect password attempts/i.test(errOut) ||
+              /sudo: \d+ incorrect password attempt/i.test(errOut) ||
+              /authentication failure/i.test(errOut)) {
+            resolve({ ok: false, error: 'sudo authentication failed — check that the password is correct and the user is in sudoers at all.' });
+            return;
+          }
+          if (/user .* is not in the sudoers file/i.test(errOut)) {
+            resolve({ ok: false, error: 'This user is not in the sudoers file on the target. Ask the sysadmin to add you first.' });
+            return;
+          }
+          if (out.includes('__SHELLSYNC_ALREADY__')) {
+            resolve({ ok: true, alreadyConfigured: true });
+            return;
+          }
+          if (out.includes('__SHELLSYNC_OK__')) {
+            resolve({ ok: true, alreadyConfigured: false, sudoersPath });
+            return;
+          }
+          if (out.includes('__SHELLSYNC_VERIFY_FAIL__')) {
+            resolve({ ok: false, error: 'Wrote the sudoers file but verification failed. The file has been rolled back. Check /etc/sudoers includes "#includedir /etc/sudoers.d".' });
+            return;
+          }
+          // Fall-through: non-zero exit with no sentinel
+          resolve({ ok: false, error: `Remote command failed (exit ${code}): ${(errOut || out).trim().slice(0, 300)}` });
+        });
+        // Feed the password first, then the script, then close stdin.
+        try {
+          stream.stdin.write(password + '\n');
+          stream.stdin.write(setupScript + '\n');
+          stream.stdin.end();
+        } catch (e) {
+          try { client.end(); } catch {}
+          resolve({ ok: false, error: `Could not send setup script: ${e.message}` });
+        }
       });
     });
     client.on('error', (err) => resolve({ ok: false, error: err.message }));
