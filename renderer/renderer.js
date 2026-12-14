@@ -74,15 +74,28 @@ const PRESETS = {
   },
 };
 
-// --- Logo SVG (inline, loaded from logo.svg content) --------------------
-const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <path d="M32 3 L56 17 L56 47 L32 61 L8 47 L8 17 Z" stroke="#00FFFF" stroke-width="1.5" stroke-linejoin="round" fill="rgba(0, 255, 255, 0.04)"/>
-  <path d="M46 20 A18 18 0 0 1 50 32" stroke="#FF00FF" stroke-width="1.75" stroke-linecap="round" fill="none"/>
-  <path d="M50 32 L47 30 M50 32 L52 29" stroke="#FF00FF" stroke-width="1.75" stroke-linecap="round" fill="none"/>
-  <path d="M18 44 A18 18 0 0 1 14 32" stroke="#FF00FF" stroke-width="1.75" stroke-linecap="round" fill="none" opacity="0.55"/>
-  <path d="M14 32 L17 34 M14 32 L12 35" stroke="#FF00FF" stroke-width="1.75" stroke-linecap="round" fill="none" opacity="0.55"/>
-  <path d="M22 24 L32 32 L22 40" stroke="#00FFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  <path d="M34 42 L44 42" stroke="#00FFFF" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+// --- Logo SVG (inline, mirrors renderer/logo.svg) -----------------------
+// v0.19.35: New icon — terminal window with >_ prompt and a gold SSH/SFTP
+// transfer badge (up/down arrows). Matches build/icon.ico and the installer.
+const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="100%" height="100%">
+  <defs>
+    <linearGradient id="ll-gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFDC7A"/><stop offset="1" stop-color="#F0A014"/></linearGradient>
+    <linearGradient id="ll-slate" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3B4573"/><stop offset="1" stop-color="#12162E"/></linearGradient>
+    <linearGradient id="ll-gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.30"/><stop offset="0.5" stop-color="#fff" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect x="80" y="130" width="864" height="720" rx="64" fill="url(#ll-slate)" stroke="#0B0E22" stroke-opacity="0.45" stroke-width="10"/>
+  <path d="M80 194 A64 64 0 0 1 144 130 H880 A64 64 0 0 1 944 194 V270 H80 Z" fill="#4C5594"/>
+  <circle cx="170" cy="200" r="24" fill="#F5B83D"/>
+  <circle cx="244" cy="200" r="24" fill="#AEB6DD"/>
+  <circle cx="318" cy="200" r="24" fill="#6F78AA"/>
+  <rect x="80" y="130" width="864" height="720" rx="64" fill="url(#ll-gloss)"/>
+  <polyline points="200,380 340,480 200,580" fill="none" stroke="#FFFFFF" stroke-width="66" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="400" y1="590" x2="560" y2="590" stroke="#F5B83D" stroke-width="66" stroke-linecap="round"/>
+  <circle cx="790" cy="740" r="190" fill="url(#ll-gold)" stroke="#12162E" stroke-width="20"/>
+  <g fill="none" stroke="#1A2050" stroke-width="44" stroke-linecap="round" stroke-linejoin="round">
+    <line x1="700" y1="840" x2="700" y2="660"/><polyline points="645,715 700,660 755,715"/>
+    <line x1="880" y1="640" x2="880" y2="820"/><polyline points="825,765 880,820 935,765"/>
+  </g>
 </svg>`;
 
 // --- State ---------------------------------------------------------------
@@ -133,7 +146,14 @@ function initCustomSelect(selectId) {
       row.textContent = opt.textContent;
       row.dataset.value = opt.value;
       if (opt.value === select.value) row.classList.add('selected');
-      row.onclick = () => {
+      // v0.19.38: stopPropagation on both mousedown AND click. The dropdown
+      // lives inside <label>Folder ...</label>, and clicking inside a label
+      // can forward a synthetic click to the wrapped <select>, which was
+      // sometimes triggering a re-open / leaving the list visible. Stopping
+      // propagation keeps the click strictly local to the row.
+      row.onmousedown = (e) => { e.stopPropagation(); };
+      row.onclick = (e) => {
+        if (e) { e.stopPropagation(); e.preventDefault(); }
         select.value = opt.value;
         select.dispatchEvent(new Event('change', { bubbles: true }));
         syncLabel();
@@ -153,19 +173,30 @@ function initCustomSelect(selectId) {
     buildOptions();
     list.classList.remove('hidden');
     wrap.classList.add('open');
-    // Close on outside click (once)
-    setTimeout(() => document.addEventListener('click', onOutsideClick), 0);
+    // Close on outside click or Escape (once each)
+    setTimeout(() => {
+      document.addEventListener('click', onOutsideClick);
+      document.addEventListener('keydown', onEscKey);
+    }, 0);
   }
   function closeList() {
     list.classList.add('hidden');
     wrap.classList.remove('open');
     document.removeEventListener('click', onOutsideClick);
+    document.removeEventListener('keydown', onEscKey);
   }
   function onOutsideClick(e) {
     if (!wrap.contains(e.target)) closeList();
   }
+  // v0.19.38: Escape closes the open list. Safety net if something odd
+  // keeps it from closing via the row click (the HomeAssistant folder
+  // dropdown bug report from v0.19.37).
+  function onEscKey(e) {
+    if (e.key === 'Escape') { e.preventDefault(); closeList(); }
+  }
   btn.onclick = (e) => {
     e.stopPropagation();
+    e.preventDefault();
     if (list.classList.contains('hidden')) openList(); else closeList();
   };
 
@@ -623,6 +654,14 @@ function migrateSession(s) {
       hasPassword: !!s.hasPassword || (typeof s.password === 'string' && s.password.length > 0),
       useAgent: !!s.useAgent,
       keyPath: s.keyPath || '',
+      // v0.19.40: these fields were being silently dropped on every load
+      // because migrateSession only kept a hardcoded whitelist of SSH
+      // fields. That's why Auto-fill sudo password (and the saved sudo
+      // password itself, and the jump-host selection) kept resetting after
+      // every restart. Added here so they round-trip correctly.
+      jumpSessionId: s.jumpSessionId || '',           // v0.19.25
+      hasSudoPassword: !!s.hasSudoPassword,           // v0.19.34
+      sudoAutoFill: !!s.sudoAutoFill,                 // v0.19.34
     };
   }
   // RDP — passwords live in Windows Credential Manager, never in the store.
@@ -1339,14 +1378,10 @@ function bindDialogs() {
   document.getElementById('s-cancel').onclick = () =>
     document.getElementById('session-dialog').classList.add('hidden');
 
-  // Click the dimmed backdrop (not the dialog card itself) to close without
-  // saving. Matches the settings-dialog behavior. Nothing is persisted until
-  // Save is clicked, so this is always a safe no-op cancel.
-  document.getElementById('session-dialog').addEventListener('click', (e) => {
-    if (e.target.id === 'session-dialog') {
-      document.getElementById('session-dialog').classList.add('hidden');
-    }
-  });
+  // v0.19.36: Backdrop-click to close REMOVED. Dialogs now only close via
+  // explicit Save / Cancel / Close buttons. The old behavior was catching
+  // mouseup events from a text-selection drag that ended outside the card,
+  // which closed the dialog mid-edit — a frustrating lost-work footgun.
 
   // Track when the user actually modifies the password field so we know
   // whether to keep the encrypted saved password or replace it.
@@ -1658,14 +1693,7 @@ function bindDialogs() {
     applySettingsToAllTerminals();
     document.getElementById('settings-dialog').classList.add('hidden');
   };
-  // Click the dimmed backdrop (not the card itself) to close without saving —
-  // same as clicking the Close button. Nothing is written to `settings` or
-  // persisted until Apply is clicked, so this is always a safe no-op cancel.
-  document.getElementById('settings-dialog').addEventListener('click', (e) => {
-    if (e.target.id === 'settings-dialog') {
-      document.getElementById('settings-dialog').classList.add('hidden');
-    }
-  });
+  // v0.19.36: Backdrop-click close removed — see session-dialog note above.
   // Replace native <select> popups for font family/weight, and the folder
   // pickers, with a themed dropdown — Windows renders native <select> popups
   // in light mode regardless of color-scheme:dark on some systems.
@@ -2925,6 +2953,10 @@ function bindLoginScreen() {
   document.getElementById('login-password').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); submit(); }
   });
+  // v0.19.39: Close button on the login screen — the title-bar close is
+  // hidden until App Login is passed, so we provide our own top-right X.
+  const closeBtn = document.getElementById('login-close-btn');
+  if (closeBtn) closeBtn.onclick = () => window.api.winClose();
 }
 
 function showLoginScreen() {
@@ -3262,15 +3294,12 @@ async function saveSnippetFromEditor() {
 function bindSavedCommandsDialogs() {
   document.getElementById('sc-close').onclick = closeSavedCommandsDialog;
   document.getElementById('sc-new').onclick = () => openSnippetEditor(null);
-  document.getElementById('saved-commands-dialog').addEventListener('click', (e) => {
-    if (e.target.id === 'saved-commands-dialog') closeSavedCommandsDialog();
-  });
+  // v0.19.36: Backdrop-click close removed from both the Saved commands list
+  // and the Edit command editor. Was catching mouseup events from
+  // text-selection drags that ended outside the card.
 
   document.getElementById('snippet-cancel').onclick = closeSnippetEditor;
   document.getElementById('snippet-save').onclick = saveSnippetFromEditor;
-  document.getElementById('snippet-edit-dialog').addEventListener('click', (e) => {
-    if (e.target.id === 'snippet-edit-dialog') closeSnippetEditor();
-  });
 }
 
 // Call the binding once the DOM is ready — it's safe to call here since
@@ -4103,10 +4132,8 @@ function bindPalette() {
   const overlay = document.getElementById('palette-overlay');
   const input = document.getElementById('palette-input');
   if (!overlay || !input) return;
-  // Click on the backdrop (not the card) closes
-  overlay.addEventListener('mousedown', (e) => {
-    if (e.target === overlay) closePalette();
-  });
+  // v0.19.36: Backdrop-click close removed for consistency with other dialogs.
+  // The palette still closes via Esc (keyboard-initiated, intentional).
   input.addEventListener('input', () => renderPaletteList(input.value));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { e.preventDefault(); closePalette(); return; }

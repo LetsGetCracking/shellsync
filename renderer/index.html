@@ -12,6 +12,13 @@
 <body>
   <!-- =========== APP LOGIN SCREEN (shown when App Login is enabled) =========== -->
   <div id="login-screen" class="lock-screen hidden">
+    <!-- v0.19.39: Close button in the top-right of the login screen. The
+         normal title-bar close is hidden while the login screen is up, so
+         previously the only way to quit was the taskbar right-click menu.
+         This gives an obvious X right where you'd expect it. -->
+    <button id="login-close-btn" title="Close ShellSync">
+      <svg width="12" height="12" viewBox="0 0 10 10"><path d="M0 0 L10 10 M10 0 L0 10" stroke="currentColor" stroke-width="1.2"/></svg>
+    </button>
     <div class="lock-inner">
       <div class="lock-logo" id="login-logo"></div>
       <h2>Shell<span class="brand-accent">Sync</span></h2>

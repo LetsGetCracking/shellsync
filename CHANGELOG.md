@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Security-relevant changes are marked with **[SECURITY]**.
 
+## [0.19.40] — 2026-12
+
+### Fixed
+
+- **Per-session Auto-fill sudo checkbox, saved sudo password, and jump host assignment all reset on every restart.** The `migrateSession` function in the renderer rebuilds each loaded session from a hardcoded whitelist of fields, and that whitelist was never updated when the sudo-password (v0.19.34) and jump-host (v0.19.25) fields were added. Each time you relaunched ShellSync, those fields fell off the session on the way in, even though main.js had happily written them to `sessions.json`. Whitelist now includes `jumpSessionId`, `hasSudoPassword`, and `sudoAutoFill`, so all three persist properly across restarts.
+
+  **Impact for existing installs:** on first launch of v0.19.40, sessions saved under any previous version will still be missing these fields — because they were already stripped the last time the app ran. You'll need to open each session's Edit dialog once, re-tick Auto-fill, re-enter the sudo password, and re-pick the jump host. After that, they stick forever.
+
+## [0.19.39] — 2026-12
+
+### Added
+
+- **Close button on the App Login screen.** Top-right corner X, red on hover, same behavior as the title-bar close. Previously the login screen hid the title bar entirely, so if you didn't remember your App Login password (or just wanted to quit) the only way to close ShellSync was right-clicking the taskbar icon. Now you can quit from the login card itself.
+
+## [0.19.38] — 2026-12
+
+### Fixed
+
+- **"Move to Folder" dropdown wouldn't close after picking a folder** and blocked the Move button underneath. Root cause: the custom-select dropdown lives inside a `<label>` wrapping the hidden native `<select>`, and label-click forwarding was triggering a synthetic click on the native select that interfered with the close path. The row-click handler now calls `stopPropagation()` and `preventDefault()` on both the click and the mousedown so the click stays strictly local to the row.
+- **Escape key now closes any open custom-select dropdown.** Safety net if anything else keeps a dropdown from closing.
+- Same fix applies to every custom-select in the app: font family, font weight, Folder picker in the Session dialog, SSH Key picker, Jump host picker, Move-to-Folder picker.
+
+## [0.19.37] — 2026-12
+
+### Changed
+
+- **macOS icon updated to match the new Windows icon** (terminal window with `>_` prompt + gold SSH/SFTP transfer badge). The Mac build's `build/icon.icns` was still the old cyan hexagon left over from v0.19.14 — v0.19.35's icon refresh only swapped the Windows `.ico`. Now generated from the same 1024×1024 PNG source so both platforms match. Nothing else changes in the Mac build pipeline: the adhoc codesign postbuild from v0.19.14 still runs to keep XProtect happy.
+
+## [0.19.36] — 2026-12
+
+### Fixed
+
+- **Dialogs no longer close when you click or scroll outside the card.** The previous "click the dimmed backdrop to close" behavior was catching `mouseup` events from text-selection drags — if you clicked inside a textarea, dragged to select text, and released the mouse outside the card, the dialog would close and lose your work. Scroll gestures that grazed the backdrop could trigger the same thing. Every dialog (Session, Settings, Saved commands, Edit command, Command palette) now closes **only via its explicit Cancel / Close / Save button**. Esc still works where it did before (Command palette); nothing else changes.
+
+## [0.19.35] — 2026-12
+
+### Changed
+
+- **New application icon.** Terminal window with a `>_` prompt and a gold SSH/SFTP transfer badge (up/down arrows). Replaces the previous cyan hexagon mark across the Windows installer (`build/icon.ico`), the taskbar, the sidebar brand block, the title bar, and the App Login screen — one icon, everywhere, so the installed binary matches what you see inside the app.
+
 ## [0.19.34] — 2026-12
 
 ### Added — Per-session sudo password + auto-fill (Part B)

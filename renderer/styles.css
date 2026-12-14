@@ -1592,6 +1592,29 @@ kbd {
   animation: fadeIn 0.25s ease-out;
 }
 .lock-screen.hidden { display: none; }
+
+/* v0.19.39: Close button on the login screen. Top-right corner, same
+   visual language as the title-bar close (hover turns red). */
+#login-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 36px; height: 28px;
+  background: transparent;
+  border: none;
+  color: var(--text-2);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  z-index: 5010;
+  transition: background 0.15s, color 0.15s;
+}
+#login-close-btn:hover {
+  background: var(--danger);
+  color: #fff;
+}
 .lock-screen::before {
   content: '';
   position: absolute; inset: 0;
