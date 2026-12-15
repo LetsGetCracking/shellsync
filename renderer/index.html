@@ -24,6 +24,10 @@
       <h2>Shell<span class="brand-accent">Sync</span></h2>
       <p class="lock-desc">Enter your password to continue.</p>
       <input id="login-password" type="password" autocomplete="off" tabindex="-1" placeholder="Password" />
+      <!-- v0.20.0: 2FA code field. Shown only when 2FA is enabled on this
+           install; hidden otherwise so the login screen looks the same for
+           everyone who hasn't opted in. -->
+      <input id="login-code" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit 2FA code" autocomplete="off" class="hidden" />
       <div id="login-error" class="lock-error hidden"></div>
       <button id="login-btn" class="btn-primary"><span data-icon="key"></span> Unlock</button>
     </div>
@@ -476,6 +480,96 @@
     </div>
   </div>
 
+  <!-- =========== v0.20.0: 2FA SETUP DIALOG =========== -->
+  <div id="tfa-setup-dialog" class="dialog hidden">
+    <div class="dialog-inner card" style="max-width: 560px;">
+      <h3>Enable two-factor authentication</h3>
+
+      <!-- Step 1: pick mode (generate new OR import existing) -->
+      <div id="tfa-step-choice">
+        <p class="dialog-desc" style="margin: 4px 0 14px;">
+          2FA adds a 6-digit code from your authenticator app on top of the App Login password. On a second computer you can import the same secret so one authenticator entry works everywhere.
+        </p>
+        <div class="tfa-mode-choice">
+          <button id="tfa-mode-new" class="btn-primary">
+            <span data-icon="plus"></span> Generate a new 2FA secret
+          </button>
+          <p class="field-help">For the first computer. Creates a new secret you'll scan into your authenticator app.</p>
+
+          <button id="tfa-mode-existing">
+            <span data-icon="download"></span> I already have a 2FA key
+          </button>
+          <p class="field-help">For a second / replacement computer. Type in the secret from the computer that already has 2FA set up — the same authenticator entry will work for both.</p>
+        </div>
+      </div>
+
+      <!-- Step 2 (existing-key mode): ask for the existing secret -->
+      <div id="tfa-step-import" class="hidden">
+        <p class="dialog-desc" style="margin: 4px 0 14px;">
+          Paste the 2FA secret from your first computer. You can find it on that computer under Settings → App Login → <em>View 2FA secret</em> (shown once during the original setup, or re-displayed by disabling and re-enabling 2FA there).
+        </p>
+        <label>Existing 2FA secret
+          <input id="tfa-existing-secret" type="text" placeholder="e.g. JBSWY3DPEHPK3PXP..." autocomplete="off" spellcheck="false" />
+        </label>
+        <p class="field-help">Base32 characters: A–Z and 2–7. Spaces are ignored.</p>
+        <div id="tfa-import-error" class="dialog-error hidden"></div>
+        <div class="dialog-actions">
+          <button id="tfa-import-back"><span data-icon="chevron-left"></span> Back</button>
+          <button id="tfa-import-next" class="btn-primary"><span data-icon="chevron-right"></span> Continue</button>
+        </div>
+      </div>
+
+      <!-- Step 3: show QR + secret, ask the user to scan and enter a code -->
+      <div id="tfa-step-verify" class="hidden">
+        <p class="dialog-desc" style="margin: 4px 0 14px;">
+          Scan this QR with Google Authenticator, Authy, 1Password, Bitwarden, Microsoft Authenticator, or any other TOTP app. Or type the secret in manually.
+        </p>
+        <div class="tfa-qr-row">
+          <div id="tfa-qr-container" class="tfa-qr"></div>
+          <div class="tfa-secret-block">
+            <div class="tfa-label">Secret</div>
+            <code id="tfa-secret-text" class="tfa-secret">—</code>
+            <button id="tfa-secret-copy" class="tfa-copy-btn">Copy secret</button>
+            <p class="field-help" style="margin-top: 8px;"><strong>Write this down now</strong> if you want the "import" path to work on another computer. ShellSync won't show it again after setup.</p>
+          </div>
+        </div>
+        <label style="margin-top: 14px;">App Login password
+          <input id="tfa-verify-password" type="password" autocomplete="off" />
+        </label>
+        <label>Current 6-digit code from your authenticator
+          <input id="tfa-verify-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off" />
+        </label>
+        <div id="tfa-verify-error" class="dialog-error hidden"></div>
+        <div class="dialog-actions">
+          <button id="tfa-verify-back"><span data-icon="chevron-left"></span> Back</button>
+          <button id="tfa-verify-cancel"><span data-icon="x"></span> Cancel</button>
+          <button id="tfa-verify-ok" class="btn-primary"><span data-icon="check"></span> Enable 2FA</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- =========== v0.20.0: 2FA DISABLE DIALOG =========== -->
+  <div id="tfa-disable-dialog" class="dialog hidden">
+    <div class="dialog-inner card" style="max-width: 440px;">
+      <h3>Disable two-factor authentication</h3>
+      <p class="dialog-desc" style="margin: 4px 0 14px;">
+        Requires your App Login password and a current 6-digit code — so someone who finds your password alone can't turn 2FA off.
+      </p>
+      <label>App Login password
+        <input id="tfa-disable-password" type="password" autocomplete="off" />
+      </label>
+      <label>Current 6-digit code
+        <input id="tfa-disable-code" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off" />
+      </label>
+      <div id="tfa-disable-error" class="dialog-error hidden"></div>
+      <div class="dialog-actions">
+        <button id="tfa-disable-cancel"><span data-icon="x"></span> Cancel</button>
+        <button id="tfa-disable-ok" class="danger-outline"><span data-icon="x"></span> Disable 2FA</button>
+      </div>
+    </div>
+  </div>
+
   <div id="settings-dialog" class="dialog hidden">
     <div class="dialog-inner card">
       <h3>Settings</h3>
@@ -564,6 +658,21 @@
         </p>
         <div class="mp-actions">
           <button id="al-disable-btn" class="danger-outline"><span data-icon="x"></span> Disable...</button>
+        </div>
+
+        <!-- v0.20.0: Two-factor authentication. Only meaningful when App Login
+             is enabled, so the row lives inside the al-manage-panel. The
+             enable button opens a setup dialog with a choice between
+             generating a fresh secret or importing one from another ShellSync
+             install (so the user can share one authenticator entry across
+             multiple computers). -->
+        <div class="tfa-row">
+          <div class="tfa-title">Two-factor authentication</div>
+          <div class="tfa-desc" id="tfa-desc">Add a 6-digit code from your authenticator app on top of the App Login password.</div>
+          <div class="mp-actions">
+            <button id="tfa-enable-btn" class="btn-primary"><span data-icon="shield"></span> Enable 2FA...</button>
+            <button id="tfa-disable-btn" class="danger-outline hidden"><span data-icon="x"></span> Disable 2FA...</button>
+          </div>
         </div>
       </div>
 

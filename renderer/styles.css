@@ -1644,7 +1644,10 @@ kbd {
   color: var(--text-1);
 }
 .lock-desc { color: var(--text-2); font-size: 13px; margin: 0; text-align: center; }
-.lock-inner input[type="password"] {
+/* v0.20.1: apply the same styling to BOTH the password field and the
+   2FA code text field, so they look consistent on the login screen. */
+.lock-inner input[type="password"],
+.lock-inner input[type="text"] {
   width: 260px;
   background: rgba(0, 0, 0, 0.45);
   color: var(--text-1);
@@ -1656,7 +1659,8 @@ kbd {
   text-align: center;
   transition: all 0.2s;
 }
-.lock-inner input[type="password"]:focus {
+.lock-inner input[type="password"]:focus,
+.lock-inner input[type="text"]:focus {
   outline: none;
   border-color: var(--cyan);
   box-shadow: 0 0 0 3px var(--cyan-glow-soft), 0 0 16px var(--cyan-glow-soft);
@@ -3068,4 +3072,127 @@ body.platform-linux .session-type-badge.type-rdp {
   text-align: center;
   color: var(--text-3);
   font-size: 13px;
+}
+
+/* --- v0.20.0: Two-factor authentication UI --------------------------- */
+
+/* Settings row (inside the App Login manage panel) */
+.tfa-row {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-2);
+}
+.tfa-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-1);
+  margin-bottom: 4px;
+}
+.tfa-desc {
+  font-size: 12px;
+  color: var(--text-2);
+  margin-bottom: 10px;
+}
+
+/* Setup dialog — mode choice */
+.tfa-mode-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.tfa-mode-choice button {
+  padding: 10px 14px;
+  font-size: 13px;
+  text-align: left;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.tfa-mode-choice .field-help { margin: 0 0 10px 0; }
+
+/* QR code + secret block */
+.tfa-qr-row {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 18px;
+  margin: 10px 0 14px;
+  align-items: start;
+}
+.tfa-qr {
+  width: 240px; height: 240px;
+  background: #fff;
+  padding: 8px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tfa-qr svg {
+  width: 100%; height: 100%;
+  display: block;
+}
+.tfa-secret-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tfa-secret-block .tfa-label {
+  font-size: 10px;
+  letter-spacing: 1.5px;
+  color: var(--text-3);
+  text-transform: uppercase;
+  font-weight: 600;
+}
+.tfa-secret {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--cyan);
+  background: rgba(0, 229, 212, 0.08);
+  border: 1px solid var(--border-teal, rgba(0, 229, 212, 0.25));
+  border-radius: 6px;
+  padding: 10px 12px;
+  word-break: break-all;
+  user-select: all;
+}
+.tfa-copy-btn {
+  align-self: flex-start;
+  padding: 4px 10px;
+  font-size: 11px;
+  border: 1px solid var(--border-2);
+  background: transparent;
+  color: var(--text-2);
+  border-radius: 4px;
+  cursor: pointer;
+}
+.tfa-copy-btn:hover {
+  border-color: var(--cyan);
+  color: var(--cyan);
+}
+
+/* v0.20.1: Login screen 2FA code input picks up the base .lock-inner
+   input styling now, so this override only needs to add the slight
+   tracking that makes six digits legible. */
+#login-code {
+  letter-spacing: 3px;
+  margin-top: 4px;
+}
+/* v0.20.2: every .hidden toggle in this app is element-specific (there's
+   no global .hidden rule), and I forgot to add one for #login-code —
+   so the field was rendering even when 2FA wasn't enabled. Explicit
+   rule here fixes it: field only shows when the class is removed by
+   showLoginScreen() after it confirms 2FA is on. */
+#login-code.hidden { display: none; }
+
+/* v0.20.3: Both 2FA dialogs open ON TOP of the Settings dialog (which is
+   what's open when the user clicks Enable 2FA). Base .dialog is z-index:
+   200, and Settings comes AFTER these in DOM order, so Settings was
+   stacking on top and hiding the TFA dialog completely — the user saw
+   nothing happen. Bump them to z-index: 210 so they stack above
+   Settings. 2FA disable dialog gets the same treatment for the same
+   reason. */
+#tfa-setup-dialog,
+#tfa-disable-dialog {
+  z-index: 210;
 }

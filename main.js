@@ -137,7 +137,12 @@ function loginPasswordMatches(password, cfg) {
 
 ipcMain.handle('login:status', () => {
   const cfg = loginConfig();
-  return { enabled: !!(cfg && cfg.enabled) };
+  return {
+    enabled: !!(cfg && cfg.enabled),
+    // v0.20.0: expose 2FA state so the login screen can show the code
+    // field only when it's actually required.
+    twoFactorEnabled: !!(cfg && cfg.enabled && cfg.twoFactor && cfg.twoFactor.enabled),
+  };
 });
 
 ipcMain.handle('login:enable', (_e, { password }) => {
@@ -179,7 +184,7 @@ function loginBackoffMs(attemptCount) {
   return Math.min(30000, Math.pow(2, attemptCount - 2) * 1000);
 }
 
-ipcMain.handle('login:verify', async (_e, { password }) => {
+ipcMain.handle('login:verify', async (_e, { password, code }) => {
   const cfg = loginConfig();
   if (!cfg || !cfg.enabled) return { ok: true }; // nothing to verify — not enabled
 
@@ -202,9 +207,222 @@ ipcMain.handle('login:verify', async (_e, { password }) => {
     };
   }
 
+  // v0.20.0: 2FA — if enabled, the 6-digit code must also verify.
+  // Password AND code are both required; neither alone is enough.
+  if (cfg.twoFactor && cfg.twoFactor.enabled) {
+    const secret = decryptTotpSecret(cfg.twoFactor.secretEnc);
+    if (!secret) {
+      // Can't decrypt the secret (DPAPI issue, cross-user access, etc.)
+      // Fail closed — don't let the user in without 2FA when 2FA is set.
+      return { ok: false, error: 'Two-factor secret could not be read on this machine. If you moved the settings file from another computer, disable App Login from the original machine and re-enable here.' };
+    }
+    if (!code || !/^\d{6}$/.test(String(code).trim())) {
+      // Count this as a failed attempt too
+      loginFailedAttempts++;
+      const backoff = loginBackoffMs(loginFailedAttempts);
+      if (backoff > 0) loginNextAttemptAllowed = Date.now() + backoff;
+      return { ok: false, error: 'Enter the 6-digit code from your authenticator app.' };
+    }
+    if (!verifyTotp(secret, String(code).trim())) {
+      loginFailedAttempts++;
+      const backoff = loginBackoffMs(loginFailedAttempts);
+      if (backoff > 0) loginNextAttemptAllowed = Date.now() + backoff;
+      return {
+        ok: false,
+        error: backoff > 0
+          ? `Incorrect 2FA code. Wait ${Math.ceil(backoff / 1000)}s before trying again.`
+          : 'Incorrect 2FA code.',
+      };
+    }
+  }
+
   // Success — reset the counter
   loginFailedAttempts = 0;
   loginNextAttemptAllowed = 0;
+  return { ok: true };
+});
+
+// --- Two-factor authentication (v0.20.0) ---------------------------------
+// TOTP (RFC 6238, same algorithm Google Authenticator and Authy use):
+//   secret: 20 random bytes, shown as base32
+//   code:   HMAC-SHA1(secret, floor(now/30)) truncated to 6 digits
+//   verify: compare against now, now-30, now+30 for ±30s clock drift
+// The secret is stored DPAPI-encrypted alongside the App Login password
+// hash in settings.json, same security envelope as session passwords.
+// Shown to the user ONLY during setup, never recoverable afterwards.
+
+const TOTP_BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function totpBase32Encode(buffer) {
+  let bits = 0, value = 0, output = '';
+  for (let i = 0; i < buffer.length; i++) {
+    value = (value << 8) | buffer[i];
+    bits += 8;
+    while (bits >= 5) {
+      output += TOTP_BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += TOTP_BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  return output;
+}
+
+function totpBase32Decode(str) {
+  const cleaned = String(str || '').toUpperCase().replace(/=+$/, '').replace(/\s+/g, '');
+  if (!cleaned) throw new Error('Empty TOTP secret.');
+  const out = [];
+  let bits = 0, value = 0;
+  for (const c of cleaned) {
+    const idx = TOTP_BASE32_ALPHABET.indexOf(c);
+    if (idx < 0) throw new Error('Invalid character in TOTP secret: ' + c);
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function generateTotpSecret() {
+  return totpBase32Encode(crypto.randomBytes(20));
+}
+
+function totpHotp(secretBuf, counter) {
+  const counterBuf = Buffer.alloc(8);
+  // Node's Buffer.writeBigUInt64BE needs BigInt
+  counterBuf.writeBigUInt64BE(BigInt(counter));
+  const hmac = crypto.createHmac('sha1', secretBuf).update(counterBuf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code = ((hmac[offset] & 0x7f) << 24) |
+               ((hmac[offset + 1] & 0xff) << 16) |
+               ((hmac[offset + 2] & 0xff) << 8) |
+               (hmac[offset + 3] & 0xff);
+  return (code % 1000000).toString().padStart(6, '0');
+}
+
+function totpNow(secretBase32, timeSec = Math.floor(Date.now() / 1000)) {
+  const secretBuf = totpBase32Decode(secretBase32);
+  return totpHotp(secretBuf, Math.floor(timeSec / 30));
+}
+
+// Verify a code against the current time, allowing ±1 window (30s each side)
+// for clock drift between the user's phone and the local machine.
+function verifyTotp(secretBase32, code) {
+  const now = Math.floor(Date.now() / 1000);
+  for (let drift = -1; drift <= 1; drift++) {
+    try {
+      if (totpNow(secretBase32, now + drift * 30) === code) return true;
+    } catch { return false; }
+  }
+  return false;
+}
+
+function encryptTotpSecret(plain) {
+  if (!safeStorage.isEncryptionAvailable()) return null;
+  try { return safeStorage.encryptString(plain).toString('base64'); }
+  catch { return null; }
+}
+function decryptTotpSecret(b64) {
+  if (!b64) return null;
+  try { return safeStorage.decryptString(Buffer.from(b64, 'base64')); }
+  catch { return null; }
+}
+
+// Build the standard otpauth:// URL that authenticator apps consume when
+// scanning a QR. The label (ShellSync:user@host) gives the user something
+// readable in their authenticator, so they can tell which entry is which
+// if they add several ShellSync installs.
+function buildOtpauthUrl(secretBase32, accountLabel) {
+  const label = encodeURIComponent('ShellSync:' + (accountLabel || 'this-machine'));
+  const params = new URLSearchParams({
+    secret: secretBase32,
+    issuer: 'ShellSync',
+    algorithm: 'SHA1',
+    digits: '6',
+    period: '30',
+  });
+  return `otpauth://totp/${label}?${params.toString()}`;
+}
+
+// Render a QR code as an SVG string from an otpauth URL.
+// Lazy-loaded so the `qrcode` dependency isn't required if 2FA is never used.
+async function qrCodeSvg(otpauthUrl) {
+  const QRCode = require('qrcode');
+  return QRCode.toString(otpauthUrl, { type: 'svg', margin: 1, width: 240 });
+}
+
+// IPC: current 2FA state
+ipcMain.handle('twoFactor:status', () => {
+  const cfg = loginConfig();
+  return { enabled: !!(cfg && cfg.twoFactor && cfg.twoFactor.enabled) };
+});
+
+// IPC: generate a fresh TOTP secret + QR code for display during setup.
+// Does NOT store anything — the user must call twoFactor:enable with a
+// valid code to prove their authenticator has the secret, THEN we store.
+ipcMain.handle('twoFactor:prepareNew', async (_e, { accountLabel }) => {
+  try {
+    const secret = generateTotpSecret();
+    const url = buildOtpauthUrl(secret, accountLabel);
+    const svg = await qrCodeSvg(url);
+    return { ok: true, secret, otpauthUrl: url, qrSvg: svg };
+  } catch (e) {
+    return { ok: false, error: e.message };
+  }
+});
+
+// IPC: prepare a QR for an EXISTING secret (the "second computer" flow).
+// Same output as prepareNew but uses the secret the user supplied.
+ipcMain.handle('twoFactor:prepareExisting', async (_e, { secret, accountLabel }) => {
+  try {
+    const cleaned = String(secret || '').toUpperCase().replace(/\s+/g, '');
+    // Validate it's a decodable base32 string of reasonable length
+    totpBase32Decode(cleaned);
+    if (cleaned.length < 16) return { ok: false, error: 'Secret looks too short. Standard TOTP secrets are 26–32 base32 characters.' };
+    const url = buildOtpauthUrl(cleaned, accountLabel);
+    const svg = await qrCodeSvg(url);
+    return { ok: true, secret: cleaned, otpauthUrl: url, qrSvg: svg };
+  } catch (e) {
+    return { ok: false, error: 'Invalid secret: ' + e.message };
+  }
+});
+
+// IPC: commit 2FA. The user provides the secret they just saw/typed AND a
+// current 6-digit code from their authenticator, which proves they actually
+// finished scanning before we store the secret.
+ipcMain.handle('twoFactor:enable', (_e, { password, secret, code }) => {
+  const cfg = loginConfig();
+  if (!cfg || !cfg.enabled) return { ok: false, error: 'Enable App Login first.' };
+  if (!loginPasswordMatches(password, cfg)) return { ok: false, error: 'Incorrect App Login password.' };
+  const cleanedSecret = String(secret || '').toUpperCase().replace(/\s+/g, '');
+  try { totpBase32Decode(cleanedSecret); }
+  catch (e) { return { ok: false, error: 'Invalid secret: ' + e.message }; }
+  if (!code || !verifyTotp(cleanedSecret, String(code).trim())) {
+    return { ok: false, error: 'That code does not match. Make sure your authenticator app shows the current code and try again.' };
+  }
+  const enc = encryptTotpSecret(cleanedSecret);
+  if (!enc) return { ok: false, error: 'Could not encrypt the 2FA secret (DPAPI unavailable).' };
+  cfg.twoFactor = { enabled: true, secretEnc: enc };
+  saveLoginConfig(cfg);
+  return { ok: true };
+});
+
+// IPC: disable 2FA. Requires password + current 2FA code (so a thief can't
+// turn it off with the password alone).
+ipcMain.handle('twoFactor:disable', (_e, { password, code }) => {
+  const cfg = loginConfig();
+  if (!cfg || !cfg.enabled) return { ok: false, error: 'App Login is not enabled.' };
+  if (!cfg.twoFactor || !cfg.twoFactor.enabled) return { ok: false, error: '2FA is not enabled.' };
+  if (!loginPasswordMatches(password, cfg)) return { ok: false, error: 'Incorrect App Login password.' };
+  const secret = decryptTotpSecret(cfg.twoFactor.secretEnc);
+  if (!secret) return { ok: false, error: 'Could not decrypt the 2FA secret on this machine.' };
+  if (!code || !verifyTotp(secret, String(code).trim())) {
+    return { ok: false, error: 'Incorrect 2FA code.' };
+  }
+  delete cfg.twoFactor;
+  saveLoginConfig(cfg);
   return { ok: true };
 });
 

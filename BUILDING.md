@@ -151,6 +151,21 @@ The IPC boundary is enforced — the renderer has no direct filesystem or networ
 
 ShellSync uses [`electron-updater`](https://www.electron.build/auto-update) against GitHub Releases. The `publish` block in `package.json`'s `build` field points at `LetsGetCracking/shellsync`. On each new release, upload **both** the `.exe` installer and the `latest.yml` metadata file (both are in `dist\` after `npm run build`) as release assets. Without `latest.yml`, installed copies' auto-updater will fail silently.
 
+### macOS build
+
+`npm run build:mac` runs `electron-builder --mac` and then adhoc-signs the resulting `.app` with `codesign --force --deep --sign - dist/mac-arm64/ShellSync.app`. The adhoc signature is enough for macOS 11+ XProtect to accept the bundle — without it, Gatekeeper rejects the launch outright on Apple Silicon. The DMG lands at `dist/ShellSync-X.Y.Z-arm64.dmg`. Auto-update is Windows-only right now; macOS users install new versions manually.
+
+### Runtime dependencies
+
+The runtime (what ships in the installer) depends on:
+
+- `electron`, `@xterm/xterm` + its `fit`, `web-links`, and `search` addons — terminal rendering
+- `ssh2` — SSH/SFTP protocol
+- `electron-updater` — auto-update on Windows
+- `qrcode` — QR code rendering for the 2FA setup dialog (v0.20.0+)
+
+Everything else in `node_modules` is a dev dependency used only during the build.
+
 Auto-update is disabled in dev mode (`npm start`) via an `app.isPackaged` check, so running from source never triggers an update attempt.
 
 ## Reproducible builds

@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Security-relevant changes are marked with **[SECURITY]**.
 
+## [0.20.3] — 2026-12
+
+### Fixed
+
+- **Clicking "Enable 2FA..." or "Disable 2FA..." in Settings did nothing visible.** The two 2FA dialogs were opening correctly, but the Settings dialog (which is already open when you click the button) covered them because every dialog uses `z-index: 200` and Settings came after the TFA dialogs in DOM order. Bumped the TFA dialogs to `z-index: 210` so they stack cleanly on top of Settings.
+
+## [0.20.2] — 2026-12
+
+### Fixed
+
+- **2FA code field on the login screen was showing even for users who hadn't enabled 2FA.** The field has `class="hidden"` by default, but the ShellSync stylesheet uses element-specific hidden rules (no global `.hidden { display: none }`) and I forgot to add one for `#login-code`. Fixed — field only appears when the renderer confirms `twoFactorEnabled: true` against main on login-screen show.
+
+## [0.20.1] — 2026-12
+
+### Fixed
+
+- **2FA code field on the login screen now matches the password field.** v0.20.0's styling override only targeted inputs with `type="password"`, so the `type="text"` code field got none of the lock-screen input styling — it rendered with a different look and a letter-spacing so wide the placeholder got truncated to "6-digit 2FA cod". Widened the selector to cover both input types, so password and code share the same dark card, border, cyan focus glow, and sizing.
+
+## [0.20.0] — 2026-12
+
+### Added — Two-factor authentication for App Login
+
+Optional second-factor layer on top of the App Login password. Verified against the full RFC 6238 test-vector suite (SHA1 TOTP, 30-second window, 6-digit codes).
+
+**Features**
+- **Google Authenticator, Authy, 1Password, Bitwarden, Microsoft Authenticator** — any TOTP-compliant app works. Standard `otpauth://` URL, standard 30-second window, 6-digit codes.
+- **"Generate new 2FA secret"** path for the first computer — ShellSync creates a secret and shows you the QR code + the plaintext secret (write it down if you want to set up more computers later).
+- **"I already have a 2FA key"** path for a second / replacement computer — paste the secret from the first computer, and the same authenticator entry will produce valid codes for both installs. One entry in your authenticator app, works everywhere.
+- **Setup requires proof** — you can't enable 2FA until you've typed a valid current code from your authenticator. Prevents accidentally locking yourself out with a secret you can't produce codes for.
+- **Login screen** — a 6-digit code input appears below the password field only when 2FA is enabled on this install. Hidden otherwise, so people who haven't opted in don't see anything new.
+- **Disable requires both password AND current code** — so someone who finds your App Login password alone can't turn 2FA off.
+- **Clock-drift tolerance** of ±30 seconds, matching Google Authenticator's behavior.
+
+**Security**
+- **[SECURITY]** The TOTP secret is DPAPI-encrypted alongside the App Login password hash in `settings.json`. Same security envelope as every other ShellSync credential — tied to the Windows/macOS user account, not portable to another user on the same machine.
+- **[SECURITY]** Rate limiting (same as the existing App Login password backoff) applies to 2FA code failures too.
+- **[SECURITY]** If 2FA is enabled on a `settings.json` that's then copied to another machine where DPAPI can't decrypt the secret, login fails closed with an explicit error message — not silently allowed through.
+- **[SECURITY]** The secret is shown to the user **only** during initial setup. It can't be recovered from Settings later. To view it again, you disable and re-enable (which requires both password and a current code, so it's not a backdoor).
+
+**When to use it**
+- You share a computer with other users and want a second layer on top of App Login
+- You use ShellSync on multiple computers and want a single authenticator entry across all of them (import path on the 2nd+ machine)
+- You want defense in depth against someone casually finding your password
+
 ## [0.19.40] — 2026-12
 
 ### Fixed

@@ -1,6 +1,6 @@
 {
   "name": "shellsync",
-  "version": "0.19.40",
+  "version": "0.20.3",
   "description": "ShellSync — A sleek futuristic SSH client with integrated SFTP transfer",
   "main": "main.js",
   "scripts": {
@@ -24,7 +24,8 @@
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-web-links": "^0.11.0",
     "@xterm/addon-search": "^0.15.0",
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "qrcode": "^1.5.4"
   },
   "build": {
     "appId": "com.example.shellsync",

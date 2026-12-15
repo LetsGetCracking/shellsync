@@ -349,6 +349,8 @@ try {
   bindHostVerify();
   bindKnownHostsUi();
   bindAppLoginUi();
+  // v0.20.0: Two-factor authentication UI
+  bindTfaUi();
   loadSettingsIntoUI();
   updateConnectionStatus();
   console.log('[ShellSync] Init complete');
@@ -2929,11 +2931,16 @@ function showToast(message, kind, durationMs) {
 function bindLoginScreen() {
   const submit = async () => {
     const pw = document.getElementById('login-password').value;
+    // v0.20.0: 2FA code (empty if not required)
+    const codeField = document.getElementById('login-code');
+    const code = codeField && !codeField.classList.contains('hidden')
+      ? codeField.value.trim()
+      : '';
     const errEl = document.getElementById('login-error');
     errEl.classList.add('hidden');
     let r;
     try {
-      r = await window.api.loginVerify(pw);
+      r = await window.api.loginVerify(pw, code);
     } catch (err) {
       console.error('[ShellSync] loginVerify threw:', err);
       errEl.textContent = 'Something went wrong. Please try again.';
@@ -2943,8 +2950,15 @@ function bindLoginScreen() {
     if (!r || !r.ok) {
       errEl.textContent = (r && r.error) || 'Incorrect password.';
       errEl.classList.remove('hidden');
-      document.getElementById('login-password').value = '';
-      document.getElementById('login-password').focus();
+      // Don't clear the password field if the error was a 2FA code mismatch —
+      // the user's password was right, let them keep it and just fix the code.
+      const msg = (r && r.error || '').toLowerCase();
+      if (!/2fa|6-digit|code/i.test(msg)) {
+        document.getElementById('login-password').value = '';
+        document.getElementById('login-password').focus();
+      } else {
+        if (codeField) { codeField.value = ''; codeField.focus(); }
+      }
       return;
     }
     hideLoginScreen();
@@ -2953,18 +2967,33 @@ function bindLoginScreen() {
   document.getElementById('login-password').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); submit(); }
   });
+  // v0.20.0: Enter in the 2FA code field submits too
+  const codeField = document.getElementById('login-code');
+  if (codeField) codeField.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); submit(); }
+  });
   // v0.19.39: Close button on the login screen — the title-bar close is
   // hidden until App Login is passed, so we provide our own top-right X.
   const closeBtn = document.getElementById('login-close-btn');
   if (closeBtn) closeBtn.onclick = () => window.api.winClose();
 }
 
-function showLoginScreen() {
+async function showLoginScreen() {
   document.getElementById('login-logo').innerHTML = LOGO_SVG;
   const pwField = document.getElementById('login-password');
   pwField.value = '';
   pwField.setAttribute('tabindex', '0');
   document.getElementById('login-error').classList.add('hidden');
+  // v0.20.0: ask main whether 2FA is enabled; show/hide the code field accordingly.
+  const codeField = document.getElementById('login-code');
+  if (codeField) {
+    codeField.value = '';
+    codeField.classList.add('hidden');
+    try {
+      const st = await window.api.loginStatus();
+      if (st && st.twoFactorEnabled) codeField.classList.remove('hidden');
+    } catch {}
+  }
   document.getElementById('login-screen').classList.remove('hidden');
   setTimeout(() => pwField.focus(), 100);
 }
@@ -3025,6 +3054,8 @@ async function refreshAppLoginUi() {
       `<strong style="color:var(--success)">ENABLED</strong> — asked at every launch`;
     enablePanel.classList.add('hidden');
     managePanel.classList.remove('hidden');
+    // v0.20.0: refresh the 2FA buttons when the manage panel becomes visible
+    if (typeof refreshTfaButtons === 'function') refreshTfaButtons();
   } else {
     statusRow.querySelector('.mp-status-text').innerHTML =
       `<strong style="color:var(--text-3)">Not enabled</strong>`;
@@ -4373,4 +4404,214 @@ function observeSudoPrompt(entry, dataStr) {
       console.warn('[ShellSync] Sudo auto-fill failed:', e);
     }
   })();
+}
+
+// --- Two-factor authentication UI (v0.20.0) ------------------------------
+// Three-step setup dialog:
+//   Step choice  → pick "generate new" or "import existing"
+//   Step import  → (existing only) paste the secret
+//   Step verify  → scan QR / enter code / confirm password → commit
+// Separate disable dialog (password + current code).
+
+let _tfaSetupMode = 'new';   // 'new' or 'existing'
+let _tfaSetupSecret = '';
+let _tfaSetupOtpauth = '';
+
+function showTfaStep(step) {
+  for (const s of ['choice', 'import', 'verify']) {
+    const el = document.getElementById('tfa-step-' + s);
+    if (el) el.classList.toggle('hidden', s !== step);
+  }
+}
+
+function openTfaSetupDialog() {
+  _tfaSetupMode = 'new';
+  _tfaSetupSecret = '';
+  _tfaSetupOtpauth = '';
+  document.getElementById('tfa-existing-secret').value = '';
+  document.getElementById('tfa-verify-password').value = '';
+  document.getElementById('tfa-verify-code').value = '';
+  document.getElementById('tfa-import-error').classList.add('hidden');
+  document.getElementById('tfa-verify-error').classList.add('hidden');
+  showTfaStep('choice');
+  document.getElementById('tfa-setup-dialog').classList.remove('hidden');
+}
+function closeTfaSetupDialog() {
+  document.getElementById('tfa-setup-dialog').classList.add('hidden');
+  _tfaSetupSecret = '';
+  _tfaSetupOtpauth = '';
+}
+
+async function tfaStartNewFlow() {
+  _tfaSetupMode = 'new';
+  const r = await window.api.twoFactorPrepareNew(navigator.userAgent.includes('Mac') ? 'this-mac' : 'this-pc');
+  if (!r || !r.ok) {
+    alert('Could not prepare 2FA setup: ' + ((r && r.error) || 'unknown error'));
+    return;
+  }
+  _tfaSetupSecret = r.secret;
+  _tfaSetupOtpauth = r.otpauthUrl;
+  document.getElementById('tfa-qr-container').innerHTML = r.qrSvg;
+  document.getElementById('tfa-secret-text').textContent = r.secret;
+  showTfaStep('verify');
+  setTimeout(() => document.getElementById('tfa-verify-password').focus(), 50);
+}
+
+function tfaStartImportFlow() {
+  _tfaSetupMode = 'existing';
+  showTfaStep('import');
+  setTimeout(() => document.getElementById('tfa-existing-secret').focus(), 50);
+}
+
+async function tfaSubmitImport() {
+  const secretRaw = document.getElementById('tfa-existing-secret').value;
+  const errEl = document.getElementById('tfa-import-error');
+  errEl.classList.add('hidden');
+  const r = await window.api.twoFactorPrepareExisting(secretRaw, 'this-device');
+  if (!r || !r.ok) {
+    errEl.textContent = (r && r.error) || 'Could not parse the secret.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  _tfaSetupSecret = r.secret;
+  _tfaSetupOtpauth = r.otpauthUrl;
+  document.getElementById('tfa-qr-container').innerHTML = r.qrSvg;
+  document.getElementById('tfa-secret-text').textContent = r.secret;
+  showTfaStep('verify');
+  setTimeout(() => document.getElementById('tfa-verify-password').focus(), 50);
+}
+
+async function tfaSubmitVerify() {
+  const pw = document.getElementById('tfa-verify-password').value;
+  const code = document.getElementById('tfa-verify-code').value.trim();
+  const errEl = document.getElementById('tfa-verify-error');
+  errEl.classList.add('hidden');
+  if (!pw) { errEl.textContent = 'Enter your App Login password.'; errEl.classList.remove('hidden'); return; }
+  if (!/^\d{6}$/.test(code)) { errEl.textContent = 'Enter the 6-digit code from your authenticator.'; errEl.classList.remove('hidden'); return; }
+
+  const r = await window.api.twoFactorEnable(pw, _tfaSetupSecret, code);
+  if (!r || !r.ok) {
+    errEl.textContent = (r && r.error) || 'Could not enable 2FA.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  // Clear sensitive fields before closing
+  document.getElementById('tfa-verify-password').value = '';
+  document.getElementById('tfa-verify-code').value = '';
+  closeTfaSetupDialog();
+  flashToast('Two-factor authentication enabled.');
+  // Refresh the button visibility in Settings so Enable→Disable swap sticks
+  refreshTfaButtons();
+}
+
+function openTfaDisableDialog() {
+  document.getElementById('tfa-disable-password').value = '';
+  document.getElementById('tfa-disable-code').value = '';
+  document.getElementById('tfa-disable-error').classList.add('hidden');
+  document.getElementById('tfa-disable-dialog').classList.remove('hidden');
+  setTimeout(() => document.getElementById('tfa-disable-password').focus(), 50);
+}
+function closeTfaDisableDialog() {
+  document.getElementById('tfa-disable-dialog').classList.add('hidden');
+}
+
+async function tfaSubmitDisable() {
+  const pw = document.getElementById('tfa-disable-password').value;
+  const code = document.getElementById('tfa-disable-code').value.trim();
+  const errEl = document.getElementById('tfa-disable-error');
+  errEl.classList.add('hidden');
+  if (!pw || !/^\d{6}$/.test(code)) {
+    errEl.textContent = 'Need both the App Login password and a current 6-digit code.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  const r = await window.api.twoFactorDisable(pw, code);
+  if (!r || !r.ok) {
+    errEl.textContent = (r && r.error) || 'Could not disable 2FA.';
+    errEl.classList.remove('hidden');
+    return;
+  }
+  document.getElementById('tfa-disable-password').value = '';
+  document.getElementById('tfa-disable-code').value = '';
+  closeTfaDisableDialog();
+  flashToast('Two-factor authentication disabled.');
+  refreshTfaButtons();
+}
+
+async function refreshTfaButtons() {
+  const enableBtn = document.getElementById('tfa-enable-btn');
+  const disableBtn = document.getElementById('tfa-disable-btn');
+  const desc = document.getElementById('tfa-desc');
+  if (!enableBtn || !disableBtn) return;
+  try {
+    const st = await window.api.twoFactorStatus();
+    const enabled = !!(st && st.enabled);
+    enableBtn.classList.toggle('hidden', enabled);
+    disableBtn.classList.toggle('hidden', !enabled);
+    if (desc) {
+      desc.textContent = enabled
+        ? '2FA is on. Logins also require a 6-digit code from your authenticator.'
+        : 'Add a 6-digit code from your authenticator app on top of the App Login password.';
+    }
+  } catch { /* best-effort */ }
+}
+
+function bindTfaUi() {
+  const enableBtn = document.getElementById('tfa-enable-btn');
+  const disableBtn = document.getElementById('tfa-disable-btn');
+  if (enableBtn) enableBtn.onclick = () => openTfaSetupDialog();
+  if (disableBtn) disableBtn.onclick = () => openTfaDisableDialog();
+
+  // Setup-dialog buttons
+  const modeNew = document.getElementById('tfa-mode-new');
+  const modeExisting = document.getElementById('tfa-mode-existing');
+  if (modeNew) modeNew.onclick = () => tfaStartNewFlow();
+  if (modeExisting) modeExisting.onclick = () => tfaStartImportFlow();
+
+  const importBack = document.getElementById('tfa-import-back');
+  const importNext = document.getElementById('tfa-import-next');
+  if (importBack) importBack.onclick = () => showTfaStep('choice');
+  if (importNext) importNext.onclick = () => tfaSubmitImport();
+
+  const verifyBack = document.getElementById('tfa-verify-back');
+  const verifyCancel = document.getElementById('tfa-verify-cancel');
+  const verifyOk = document.getElementById('tfa-verify-ok');
+  if (verifyBack) verifyBack.onclick = () => showTfaStep(_tfaSetupMode === 'existing' ? 'import' : 'choice');
+  if (verifyCancel) verifyCancel.onclick = () => closeTfaSetupDialog();
+  if (verifyOk) verifyOk.onclick = () => tfaSubmitVerify();
+
+  const secretCopy = document.getElementById('tfa-secret-copy');
+  if (secretCopy) secretCopy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(_tfaSetupSecret || '');
+      flashToast('Secret copied to clipboard. Delete the copy after use.');
+    } catch (e) { alert('Clipboard copy failed: ' + e.message); }
+  };
+
+  // Disable-dialog buttons
+  const disCancel = document.getElementById('tfa-disable-cancel');
+  const disOk = document.getElementById('tfa-disable-ok');
+  if (disCancel) disCancel.onclick = () => closeTfaDisableDialog();
+  if (disOk) disOk.onclick = () => tfaSubmitDisable();
+
+  // Enter-to-submit in the import/verify/disable inputs
+  const existingInput = document.getElementById('tfa-existing-secret');
+  if (existingInput) existingInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); tfaSubmitImport(); }
+  });
+  for (const id of ['tfa-verify-password', 'tfa-verify-code']) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); tfaSubmitVerify(); }
+    });
+  }
+  for (const id of ['tfa-disable-password', 'tfa-disable-code']) {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); tfaSubmitDisable(); }
+    });
+  }
+
+  // Initial state — update on each Settings open
+  refreshTfaButtons();
 }

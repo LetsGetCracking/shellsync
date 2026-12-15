@@ -101,12 +101,32 @@ I've tried to be careful about the credential storage path, host-key verificatio
 - Shared credentials that multiple people need access to
 - Environments where you can't trust the machine ShellSync is running on
 
+## Two-factor authentication (v0.20.0)
+
+Optional TOTP second factor for App Login. When enabled:
+
+- At every launch, the login screen requires both the App Login password AND a current 6-digit code from the user's authenticator app.
+- The TOTP secret is DPAPI (Windows) / Keychain (macOS) encrypted alongside the password hash in `settings.json`. Same security envelope as every other ShellSync credential — tied to the OS user account, not portable to another user on the same machine.
+- Setup requires the user to type a current code to prove their authenticator is correctly configured BEFORE the secret is committed to disk.
+- Disabling 2FA requires both the App Login password AND a current 2FA code — someone who finds the password alone cannot turn 2FA off.
+- The TOTP implementation is verified against the full RFC 6238 Appendix B SHA1 test vectors.
+- Allows ±30-second clock drift (one window either side of `floor(now/30)`), matching Google Authenticator's behavior.
+- Failed 2FA codes count against the same rate-limit backoff the App Login password uses.
+
+**"Import existing key" flow** — a second ShellSync install can be set up with the same TOTP secret as the first, so one authenticator entry works across every machine. This is standard TOTP behavior (the secret is portable by design). If this concerns you for your threat model, generate a fresh secret on each machine instead and accept multiple authenticator entries.
+
+**Not protected by 2FA:**
+
+- Session password decryption. DPAPI/Keychain decryption is scoped to the OS user, not gated by App Login. Anyone running code as your OS user can still decrypt saved SSH passwords regardless of 2FA state. 2FA raises the bar on casual access to the ShellSync UI, not on local attackers running as you.
+
 ## Cryptography summary
 
 | What | Mechanism |
 |---|---|
 | SSH session passwords | Windows DPAPI (via Electron `safeStorage`) |
+| Per-session sudo password (v0.19.34) | Windows DPAPI (via Electron `safeStorage`) |
 | App Login password | PBKDF2-SHA256, 200,000 iterations, per-installation salt |
+| **2FA TOTP secret** (v0.20.0) | Windows DPAPI (via Electron `safeStorage`); RFC 6238 SHA1 / 30s / 6 digits |
 | RDP credentials | Windows Credential Manager (via `cmdkey.exe`) |
 | SSH private keys (key manager) | PKCS8 PEM on disk, user-scoped NTFS permissions |
 | SSH public keys (key manager) | OpenSSH `ssh-ed25519 <base64> <comment>` format |
@@ -114,6 +134,16 @@ I've tried to be careful about the credential storage path, host-key verificatio
 | SSH transport | Whatever `ssh2` negotiates (modern ciphers/MACs) |
 | Auto-update integrity | `latest.yml` signature verified by `electron-updater` |
 | File writes | Atomic (temp file + rename) so crashes can't corrupt |
+
+## Sudo-handling features — what they do and what they don't
+
+ShellSync has three sudo-related features. They differ in how much automation is involved and therefore in what the user is trusting:
+
+1. **Passwordless sudo setup wizard (v0.19.33)** — one-time, user-initiated. ShellSync installs `<user> ALL=(ALL) NOPASSWD:ALL` as `/etc/sudoers.d/<user>` on the target. Verification runs via `su - <user> -c "sudo -n true"` so the check actually reflects what the target user can do, not what root can do. Idempotent; rolls back on verification failure. Best path when you administer the server.
+
+2. **Per-session sudo password + auto-fill (v0.19.34)** — opt-in per session. ShellSync watches the terminal output for the EXACT strings `[sudo] password for <user>:`, `[sudo: authenticate] Password:`, or `[sudo] Password:` at the END of the recent output, then sends the saved password + Enter. Rate limited to one send per 3 seconds per session. A loose match like "the word password appears somewhere in output" would be unsafe; the strict matching and the end-of-buffer check are deliberate. For servers you can't change.
+
+3. **Broadcast "Send password" button (v0.19.31)** — manually triggered. Sends the user-typed password to every current broadcast member. Password field is cleared from the DOM before the SSH writes fire so devtools can't scrape it from a lingering value.
 
 ## What would meaningfully improve ShellSync's security
 
@@ -124,6 +154,7 @@ For transparency, here's the roadmap I have in my head. No commitments on timing
 3. **Passphrase-protected key import** — the SSH Key Manager currently rejects passphrase-protected keys (decrypt first with `ssh-keygen -p -f`). Adding in-app passphrase prompts would improve ergonomics
 4. **Reproducible builds** — build identical binary bytes from identical source so anyone can verify a release independently
 5. **Regular Electron/dependency update commitments** — monthly review
+6. **TOTP recovery codes** — one-time backup codes for the 2FA setup, so users aren't locked out if they lose their authenticator
 
 **Already done since this list was first written:**
 
@@ -132,6 +163,8 @@ For transparency, here's the roadmap I have in my head. No commitments on timing
 - ✅ Rate-limit failed App Login attempts (v0.19.0)
 - ✅ Per-hop host-key verification on jump hosts (v0.19.25)
 - ✅ Host-key verification on SSH key deployment (v0.19.26)
+- ✅ Passwordless sudo wizard (v0.19.33) — safer than storing a sudo password where available
+- ✅ Two-factor authentication (v0.20.0) — TOTP second factor for App Login
 
 Contributions and suggestions on any of these are welcome — but security-critical changes require careful review, so please email before submitting a PR.
 
